@@ -1,4 +1,4 @@
-export const VERSION = '1.5.2';
+export const VERSION = '1.5.3';
 export const normalize = value => String(value ?? '').normalize('NFKC').replace(/[\s\u200b\ufeff]/gu, '').replaceAll('臺', '台').toLowerCase();
 export const validID = value => /^\d{8}$/.test(value) && value !== '00000000';
 export const exactName = (company, name) => !!normalize(name) && [company.name, company.short?.replace(/\*+$/, ''), ...(company.aliases || [])].some(v => normalize(v) === normalize(name));
@@ -98,27 +98,35 @@ export class Engine {
   async registry(input, signal, { remote = true, preferSuggestions = false } = {}) {
     const key = normalize(input);
     const query = validID(key) ? key : String(input).normalize('NFKC').trim();
-    let tax = [], indexError;
-    if (this.taxLookup) {
-      try { tax = (await this.taxLookup(query)).map(c => this.enrich(c)); }
-      catch (error) { indexError = error; }
-      if (signal?.aborted) throw signal.reason;
-      if (tax.some(c => c.id === query || exactName(c, query))) return tax;
-      // Omitting a legal prefix can identify several entities. Offer the choices immediately.
-      if (tax.some(c => normalize(c.name).replace(/^(社團法人|財團法人)/u, '') === key)) return tax;
+    const [taxResult, businessResult] = await Promise.allSettled([
+      this.taxLookup?.(query) ?? [],
+      this.businessLookup?.(query) ?? []
+    ]);
+    if (signal?.aborted) throw signal.reason;
+    const tax = taxResult.status === 'fulfilled' ? taxResult.value : [];
+    const business = businessResult.status === 'fulfilled' ? businessResult.value : [];
+    const indexError = taxResult.reason || businessResult.reason;
+    const exact = row => row.id === key || exactName(row, query);
+    const local = new Map();
+    for (const row of [...business, ...tax]) {
+      if (!local.has(row.id) || exact(row) || !exact(local.get(row.id))) local.set(row.id, row);
     }
-    if (preferSuggestions && tax.length) return tax;
+    const matches = [...local.values()].map(row => this.enrich(row));
+    if (matches.some(exact)) return matches;
+    // Omitting a legal prefix can identify several entities. Offer those choices.
+    if (matches.some(c => normalize(c.name).replace(/^(社團法人|財團法人)/u, '') === key)) return matches;
+    if (preferSuggestions && matches.length) return matches;
     if (!remote) {
-      if (indexError) throw indexError;
-      return tax;
+      if (indexError && !matches.length) throw indexError;
+      return matches;
     }
     try {
       const learned = [...this.knownRemote.values()].filter(c => c.id === query || exactName(c, query));
       const remote = [...learned, ...await this.remoteRegistry(query, signal)];
-      if (indexError && !remote.some(c => c.id === query || exactName(c, query))) throw indexError;
-      return [...new Map([...remote, ...tax].map(c => [c.id, c])).values()];
+      if (indexError && !remote.some(exact) && !matches.length) throw indexError;
+      return [...new Map([...matches, ...remote].map(c => [c.id, c])).values()];
     } catch (error) {
-      if (tax.length && !signal?.aborted) return tax;
+      if (matches.length && !signal?.aborted) return matches;
       throw error;
     }
   }
@@ -137,7 +145,10 @@ export class Engine {
       if (validID(query)) {
         if (rows && !Array.isArray(rows) && typeof rows === 'object') {
           if (rows.統一編號 && String(rows.統一編號) !== query) throw new Error('來源回傳不同統編');
-          rows = [{ ...rows, 統一編號: query }];
+          const keys = Object.keys(rows);
+          const emptyTax = keys.length === 1 && keys[0] === '財政部' && rows.財政部 &&
+            Object.keys(rows.財政部).length === 0;
+          rows = !keys.length || emptyTax ? [] : [{ ...rows, 統一編號: query }];
         } else if (!rows || (Array.isArray(rows) && !rows.length)) rows = [];
         else throw new Error('統編查詢格式異常');
       }
@@ -189,12 +200,13 @@ export class Engine {
 export function applyCompany(row, company, method) {
   row.company = company; row.status = company.market; row.method = method;
   row.source = [company.source, company.registrationSource].filter(Boolean).join('；');
-  row.date = displayDate(company.date || company.taxDate);
+  row.date = displayDate(company.date || company.taxDate || company.checkedAt || company.founded);
   if (company.relations?.length) {
     row.source = [company.source, ...company.relations.map(r => r.source)].join('；');
     row.note = '已查證企業關係；關聯公司掛牌，不表示輸入公司本身掛牌';
     row.date = `關係查證 ${company.relations[0].checkedAt}`;
   } else if (company.head) row.note = '登記資料指向掛牌總公司，尚待核對最新分公司登記';
+  else if (company.registrationKind) row.note = `${company.registrationKind} · ${company.registrationStatus} · 掛牌名單未命中`;
   else if (company.sourceKey === 'registry') row.note = '一般公司統編未命中官方名單；未查得不等同已確認未上市櫃';
   return row;
 }

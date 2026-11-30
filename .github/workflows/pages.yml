@@ -35,6 +35,12 @@ jobs:
             test -s data/tax/manifest.json || exit 1
             echo "::warning::Tax update unavailable. Keeping the previous validated snapshot."
           fi
+      - name: Refresh commercial establishment lists
+        run: |
+          if ! python scripts/update_business.py; then
+            test -s data/business.json || exit 1
+            echo "::warning::Business data refresh unavailable. Keeping the previous validated snapshot."
+          fi
       - name: Test matching and spreadsheet logic
         run: |
           node --test tests/*.test.mjs

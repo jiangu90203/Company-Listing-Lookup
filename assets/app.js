@@ -1,5 +1,6 @@
-import { normalize, Engine, displayDate, exactName, applyCompany, auditReference, resolveRow } from './engine.js?v=1.5.2';
-import { TaxIndex } from './tax.js?v=1.5.2';
+import { normalize, Engine, displayDate, exactName, applyCompany, auditReference, resolveRow } from './engine.js?v=1.5.3';
+import { BusinessIndex } from './business.js?v=1.5.3';
+import { TaxIndex } from './tax.js?v=1.5.3';
 import { parseDelimited, detectMapping, buildRows, worksheetToSheet, bestWorksheetName, guardArchive, columnName, makeTSV, makeCSV, reportCells, alignedCells, counts } from './batch.js';
 
 const $ = id => document.getElementById(id);
@@ -93,16 +94,19 @@ function fieldCopy(label, value) {
 function companyFields(c, tax) {
   const invoice = { Y: '是', N: '否' }[tax?.invoice];
   const address = c.address && c.address !== c.area ? c.address : '';
+  const formatCapital = value => /^\d+$/.test(value || '') ? `NT$ ${BigInt(value).toLocaleString('en-US')}` : value;
   return [
     ['統一編號', c.id, c.code ? '' : 'wide'], ['股票代號', c.code],
     ['營業地址（稅籍）', tax?.address || c.taxAddress, 'wide'],
     [c.sourceKey === 'registry' ? '登記地址' : '公司地址（掛牌名單）', address && address !== tax?.address && address !== c.taxAddress ? address : '', 'wide'],
-    ['股票簡稱', c.short], ['組織類型', tax?.organization], ['稅籍設立日期', tax?.founded ? displayDate(tax.founded) : ''],
-    ['稅籍資本額', /^\d+$/.test(tax?.capital || '') ? `NT$ ${BigInt(tax.capital).toLocaleString('en-US')}` : tax?.capital],
+    ['登記來源', c.registrationKind], ['登記資料記載', c.registrationStatus],
+    ['商業設立日期', c.founded ? displayDate(c.founded) : ''], ['登記資本額', formatCapital(c.capital)],
+    ['股票簡稱', c.short], ['組織類型', c.organization || tax?.organization], ['稅籍設立日期', tax?.founded ? displayDate(tax.founded) : ''],
+    ['稅籍資本額', formatCapital(tax?.capital)],
     ['使用統一發票', invoice], ['總機構統編', c.registeredHeadID],
     ['董事長／代表人', c.chairman], ['公司電話', c.phone],
     ['公司網站', c.website, 'wide', true],
-    ['稅籍資料日期', tax?.date || c.taxDate], ['掛牌名單日期', c.date ? displayDate(c.date) : '']
+    ['資料查證日', c.checkedAt], ['稅籍資料日期', tax?.date || c.taxDate], ['掛牌名單日期', c.date ? displayDate(c.date) : '']
   ].filter(([, value]) => value);
 }
 
@@ -121,7 +125,7 @@ function companySources(c, tax) {
   if (tax?.source) sources.set(tax.source, tax.date ? '財政部稅籍登記' : '稅籍補查來源');
   if (c.registrationSource) sources.set(c.registrationSource, '登記資料');
   for (const url of String(c.source || '').split('；').filter(Boolean)) {
-    if (!sources.has(url)) sources.set(url, c.sourceKey === 'registry' ? '登記資料' : c.market + '名單');
+    if (!sources.has(url)) sources.set(url, c.sourceKey === 'registry' ? (c.registrationKind || '登記資料') : c.market + '名單');
   }
   if (c.sourceKey === 'registry') {
     for (const d of engine.datasets) sources.set(d.reference, d.companies[0].market + '名單');
@@ -367,7 +371,16 @@ async function loadData() {
     const openTax = () => taxIndex ||= TaxIndex.open().catch(error => { taxIndex = undefined; throw error; });
     engine.taxLookup = async query => (await openTax()).lookup(query);
     engine.taxDetails = async id => (await openTax()).details(id);
+    let businessIndex;
+    const openBusiness = () => businessIndex ||= BusinessIndex.open().catch(error => {
+      businessIndex = undefined;
+      throw error;
+    });
+    engine.businessLookup = async query => (await openBusiness()).lookup(query);
     renderData();
+    openBusiness().then(index => {
+      $('business-date').replaceChildren(safeLink(index.source, '經濟部商業設立清冊'), document.createTextNode(` · 最新 ${index.month}`));
+    }).catch(() => { $('business-date').textContent = '商業設立清冊載入失敗。'; });
     openTax().then(index => {
       $('tax-date').replaceChildren(safeLink(index.manifest.source, '財政部營業中稅籍'), document.createTextNode(` · ${displayDate(index.manifest.date)} · ${index.manifest.count.toLocaleString()} 筆`));
     }).catch(() => { $('tax-date').textContent = '稅籍索引載入失敗。'; });
@@ -447,6 +460,7 @@ async function runBatch() {
   const snapshot = new Engine(engine.datasets, engine.relationships), memo = new Map(); controller = new AbortController();
   const signal = controller.signal, online = $('batch-online').checked; let lastRequest = 0;
   snapshot.taxLookup = engine.taxLookup;
+  snapshot.businessLookup = engine.businessLookup;
   const registry = snapshot.remoteRegistry.bind(snapshot);
   snapshot.remoteRegistry = async (query, requestSignal) => { if (!snapshot.cache.has(query)) { await delay(Math.max(0, 900 - (Date.now() - lastRequest)), requestSignal); lastRequest = Date.now(); } return registry(query, requestSignal); };
   setRunning(true); page = 0; $('batch-results').hidden = false; $('batch-progress').max = results.length; $('batch-progress').value = 0;
