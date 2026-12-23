@@ -1,13 +1,10 @@
 {
-  "updatedAt": "2026-12-22T06:48:00.810029+00:00",
+  "updatedAt": "2026-12-23T06:07:50.136663+00:00",
   "sources": {
-    "emerging": "kept_previous",
     "public": "updated",
-    "otc": "kept_previous",
-    "listed": "updated"
+    "listed": "updated",
+    "emerging": "updated",
+    "otc": "updated"
   },
-  "failed": [
-    "emerging",
-    "otc"
-  ]
+  "failed": []
 }
